@@ -1,0 +1,12 @@
+{
+  "name": "SmartCharge Streamlit Dashboard",
+  "image": "mcr.microsoft.com/devcontainers/python:3.11",
+  "postCreateCommand": "pip install -r requirements.txt",
+  "forwardPorts": [8501],
+  "portsAttributes": {
+    "8501": {
+      "label": "SmartCharge Streamlit App",
+      "onAutoForward": "openBrowser"
+    }
+  }
+}
