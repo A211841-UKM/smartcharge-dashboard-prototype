@@ -1,30 +1,32 @@
 import hashlib
 import io
-from datetime import datetime, timedelta
+from datetime import datetime
+import matplotlib
 
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+import matplotlib.patches as patches
 import pandas as pd
 import streamlit as st
-from PIL import Image, ImageDraw, ImageFont
 
 # ==============================================================================
 # KONFIGURASI HALAMAN
 # ==============================================================================
 st.set_page_config(
-    page_title="SmartCharge | Papan Pemuka Penguatkuasaan EV",
+    page_title="SmartCharge — Papan Pemuka Penguatkuasaan EV",
     page_icon="⚡",
     layout="wide",
     initial_sidebar_state="expanded",
 )
 
-
 # ==============================================================================
-# DATA AKAUN BERDAFTAR (TIADA PENDAFTARAN TERBUKA - SELARI BAB 3 JADUAL 3.2)
+# FUNGSI KESELAMATAN & AKAUN DEMO (SELARI DENGAN JADUAL 4.2)
 # ==============================================================================
 def hash_password(password: str) -> str:
     return hashlib.sha256(password.encode("utf-8")).hexdigest()
 
 
-REGISTERED_USERS = {
+DEMO_USERS = {
     "admin01": {
         "nama_penuh": "Maira Fareeha (Pentadbir Fasiliti)",
         "peranan": "Pentadbir",
@@ -32,328 +34,311 @@ REGISTERED_USERS = {
         "status_aktif": True,
     },
     "pengawal01": {
-        "nama_penuh": "Encik Hakim (Pengawal Keselamatan)",
+        "nama_penuh": "Ahmad Faiz (Pengawal Keselamatan)",
         "peranan": "Pengawal Keselamatan",
         "kata_laluan_hash": hash_password("guard123"),
         "status_aktif": True,
     },
 }
 
-# Kod Warna Seragam Merentas Bab 1 - Bab 4
-STATUS_CONFIG = {
-    "Tersedia": {"hex": "#22C55E", "rgb": (34, 197, 94), "label": "TERSEDIA"},
-    "Patuh": {"hex": "#3B82F6", "rgb": (59, 130, 246), "label": "EV PATUH (MENGECAS)"},
-    "Tempoh Penimbal": {
-        "hex": "#F59E0B",
-        "rgb": (245, 158, 11),
-        "label": "TEMPOH PENIMBAL",
+CAMERA_OPTIONS = {
+    "CAM-01": {
+        "label": "CAM-01 — Zon A, Aras B1",
+        "jenis": "Kamera IP Khusus",
+        "zon": "Zon A - Aras B1",
     },
-    "Pelanggaran": {
-        "hex": "#EF4444",
-        "rgb": (239, 68, 68),
-        "label": "PELANGGARAN",
+    "CAM-02": {
+        "label": "CAM-02 — Zon B, Aras B1",
+        "jenis": "CCTV Sedia Ada",
+        "zon": "Zon B - Aras B1",
     },
 }
 
-
-def load_font(size: int = 14):
-    """Memuatkan fon lalai Pillow dengan saiz boleh laras (serasi merentas OS)."""
-    try:
-        return ImageFont.load_default(size=size)
-    except TypeError:
-        return ImageFont.load_default()
-
-
 # ==============================================================================
-# FUNGSI PENJANAAN IMEJ SUAPAN CCTV BERANOTASI (SIMULASI YOLOv8 + BYTETRACK)
+# FUNGSI PENJANAAN VISUAL SUAPAN KAMERA & POTONGAN NOMBOR PLAT
 # ==============================================================================
-def render_cctv_frame(bays: dict, grace_limit_min: int, highlight_bay: str = None) -> bytes:
-    """Menjana bingkai CCTV beranotasi kotak ROI, bounding box YOLOv8, dan Track ID ByteTrack."""
-    width, height = 1040, 520
-    img = Image.new("RGB", (width, height), color=(24, 28, 36))
-    draw = ImageDraw.Draw(img)
+def render_cctv_frame(bays: dict, cam_id: str, grace_limit: int, timestamp_str: str) -> bytes:
+    cam_info = CAMERA_OPTIONS[cam_id]
+    fig, ax = plt.subplots(figsize=(11.5, 5.4), dpi=140)
+    fig.patch.set_facecolor("#0f172a")
+    ax.set_facecolor("#0f172a")
+    ax.set_xlim(0, 16)
+    ax.set_ylim(0, 8.6)
+    ax.axis("off")
 
-    font_sm = load_font(12)
-    font_md = load_font(14)
-    font_lg = load_font(16)
-
-    # Bar header CCTV
-    draw.rectangle([0, 0, width, 46], fill=(15, 23, 42))
-    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    draw.ellipse([16, 17, 28, 29], fill=(239, 68, 68))
-    draw.text(
-        (36, 14),
-        f"LIVE  |  CAM-01: ZON A - ARAS B1 (PETAK EV)  |  YOLOv8 + ByteTrack  |  {now_str}",
-        fill=(226, 232, 240),
-        font=font_md,
+    # Bar status atas (Header Kamera)
+    header_rect = patches.Rectangle((0, 7.85), 16, 0.75, facecolor="#020617", edgecolor="none")
+    ax.add_patch(header_rect)
+    ax.add_patch(patches.Circle((0.45, 8.22), 0.12, facecolor="#ef4444"))
+    header_text = (
+        f"LIVE  |  {cam_id}: {cam_info['zon'].upper()} ({cam_info['jenis'].upper()})  |  "
+        f"YOLO (v7/v8) + ByteTrack + OCR  |  {timestamp_str}"
     )
+    ax.text(0.75, 8.22, header_text, color="#e2e8f0", fontsize=8.5, va="center", fontweight="bold", family="monospace")
 
-    # Laluan jalan di bahagian bawah
-    draw.rectangle([0, 430, width, height], fill=(38, 43, 54))
-    for x in range(25, width, 85):
-        draw.rectangle([x, 466, x + 46, 474], fill=(148, 163, 184))
-    draw.text(
-        (20, 490),
-        "LALUAN KENDERAAN UTAMA - ARAH KELUAR ->",
-        fill=(203, 213, 225),
-        font=font_sm,
-    )
+    # Pemetaan kod 4 warna
+    color_map = {
+        "Tersedia": "#22c55e",
+        "Patuh": "#3b82f6",
+        "Tempoh Penimbal": "#f59e0b",
+        "Pelanggaran": "#ef4444",
+    }
 
-    # Lukis 4 petak EV (EV-01 hingga EV-04)
-    bay_codes = ["EV-01", "EV-02", "EV-03", "EV-04"]
-    bay_w = 225
-    gap = 25
-    start_x = 32
-    top_y = 82
-    bottom_y = 410
+    bay_keys = ["EV-01", "EV-02", "EV-03", "EV-04"]
+    start_x = 0.5
+    bay_w = 3.45
+    gap = 0.4
 
-    for idx, code in enumerate(bay_codes):
-        bay = bays[code]
-        x1 = start_x + idx * (bay_w + gap)
-        x2 = x1 + bay_w
-        status = bay["status"]
-        color_rgb = STATUS_CONFIG[status]["rgb"]
+    for idx, kod in enumerate(bay_keys):
+        bay = bays[kod]
+        x0 = start_x + idx * (bay_w + gap)
+        y0 = 1.25
+        h = 6.2
+        c = color_map.get(bay["status"], "#22c55e")
 
-        # Latar belakang petak & garisan ROI
-        fill_bg = (30, 41, 59) if highlight_bay != code else (62, 24, 34)
-        draw.rectangle([x1, top_y, x2, bottom_y], fill=fill_bg, outline=color_rgb, width=4)
-
-        # Unit pengecas EV di bahagian atas petak
-        cx1, cx2 = x1 + 74, x2 - 74
-        draw.rectangle(
-            [cx1, top_y + 10, cx2, top_y + 42],
-            fill=(51, 65, 85),
-            outline=(148, 163, 184),
-            width=2,
+        # Kotak ROI Petak
+        roi_box = patches.FancyBboxPatch(
+            (x0, y0), bay_w, h,
+            boxstyle="round,pad=0.06,rounding_size=0.12",
+            linewidth=2.3, edgecolor=c, facecolor="#1e293b", alpha=0.92,
         )
-        draw.text((cx1 + 14, top_y + 18), f"EV {code[-2:]}", fill=(248, 250, 252), font=font_md)
+        ax.add_patch(roi_box)
 
-        # Label ROI di bucu atas petak
-        draw.rectangle([x1, top_y - 24, x1 + 108, top_y], fill=color_rgb)
-        draw.text((x1 + 10, top_y - 20), f"ROI: {code}", fill=(15, 23, 42), font=font_md)
+        # Tag ROI di penjuru kiri atas
+        roi_tag = patches.FancyBboxPatch(
+            (x0, y0 + h - 0.38), 1.55, 0.42,
+            boxstyle="round,pad=0.02,rounding_size=0.06",
+            linewidth=0, facecolor=c,
+        )
+        ax.add_patch(roi_tag)
+        ax.text(x0 + 0.77, y0 + h - 0.17, f"ROI: {kod}", color="#ffffff", fontsize=7.8, ha="center", va="center", fontweight="bold")
 
-        if bay["kenderaan"] is None:
-            # Petak kosong
-            draw.text((x1 + 66, top_y + 150), "PETAK EV", fill=(100, 116, 139), font=font_lg)
-            draw.text((x1 + 64, top_y + 178), "TERSEDIA", fill=color_rgb, font=font_lg)
+        # Label kod fizikal petak & tiang pengecas
+        ax.add_patch(patches.Rectangle((x0 + 1.15, y0 + h - 0.92), 1.15, 0.38, facecolor="#0f172a", edgecolor="#64748b", linewidth=1))
+        ax.text(x0 + 1.72, y0 + h - 0.73, kod, color="#cbd5e1", fontsize=8, ha="center", va="center", fontweight="bold")
+
+        # Unit stesen pengecas kecil di bahagian atas kanan petak
+        ax.add_patch(patches.Rectangle((x0 + 2.68, y0 + h - 0.95), 0.48, 0.45, facecolor="#334155", edgecolor="#94a3b8", linewidth=1))
+        ax.text(x0 + 2.92, y0 + h - 0.73, "EVSE", color="#93c5fd", fontsize=5.8, ha="center", va="center", fontweight="bold")
+
+        if bay["status"] == "Tersedia":
+            ax.text(x0 + bay_w / 2, y0 + 2.85, "PETAK EV\nTERSEDIA", color="#22c55e", fontsize=10.5, ha="center", va="center", fontweight="bold")
+            ax.text(x0 + bay_w / 2, y0 + 0.35, "Status: Kosong", color="#94a3b8", fontsize=7.3, ha="center", va="center")
         else:
-            # Lukis kenderaan (pandangan atas)
-            vx1, vy1 = x1 + 38, top_y + 88
-            vx2, vy2 = x2 - 38, bottom_y - 46
-            car_color = (56, 189, 248) if bay["kenderaan"] == "EV" else (148, 163, 184)
-            draw.rounded_rectangle(
-                [vx1, vy1, vx2, vy2],
-                radius=16,
-                fill=car_color,
-                outline=(241, 245, 249),
-                width=2,
+            # Kotak pengesanan YOLO kenderaan
+            det_box = patches.Rectangle((x0 + 0.32, y0 + 1.05), bay_w - 0.64, 3.85, facecolor="none", edgecolor=c, linewidth=1.8, linestyle="--")
+            ax.add_patch(det_box)
+
+            # Tag YOLO + ByteTrack
+            conf = "0.96" if bay["jenis"] == "EV" else "0.95"
+            det_tag = patches.Rectangle((x0 + 0.32, y0 + 4.9), bay_w - 0.64, 0.38, facecolor=c, edgecolor="none")
+            ax.add_patch(det_tag)
+            ax.text(
+                x0 + 0.42, y0 + 5.09,
+                f"ID{bay['track_id']} {bay['jenis']} {conf}",
+                color="#ffffff", fontsize=7.4, va="center", fontweight="bold",
             )
 
-            # Cermin depan & belakang kereta
-            draw.rectangle([vx1 + 16, vy1 + 30, vx2 - 16, vy1 + 66], fill=(30, 41, 59))
-            draw.rectangle([vx1 + 18, vy2 - 56, vx2 - 18, vy2 - 26], fill=(30, 41, 59))
-
-            # Jalur hijau JPJePlate jika EV
-            if bay["kenderaan"] == "EV":
-                draw.rectangle([vx1 + 42, vy1 - 4, vx2 - 42, vy1 + 4], fill=(34, 197, 94))
-
-            # Kabel pengecas jika bersambung
-            if bay["kabel"]:
-                draw.line(
-                    [(cx1 + 38, top_y + 42), (vx1 + 42, top_y + 66), (vx1 + 56, vy1 + 5)],
-                    fill=(34, 211, 238),
-                    width=5,
-                )
-                draw.ellipse([vx1 + 50, vy1 - 1, vx1 + 62, vy1 + 11], fill=(34, 211, 238))
-
-            # Kotak sempadan YOLO (Bounding Box)
-            bx1, by1, bx2, by2 = vx1 - 10, vy1 - 10, vx2 + 10, vy2 + 10
-            draw.rectangle([bx1, by1, bx2, by2], outline=color_rgb, width=3)
-
-            # Label YOLOv8 + ByteTrack ID
-            conf = bay["keyakinan"]
-            tid = bay["track_id"]
-            label_text = f"ID#{tid} {bay['kenderaan']} {conf:.2f}"
-            draw.rectangle([bx1, by1 - 24, bx2, by1], fill=color_rgb)
-            draw.text((bx1 + 8, by1 - 20), label_text, fill=(15, 23, 42), font=font_sm)
-
-            # Paparan status kabel & durasi di bawah kotak
-            kabel_txt = "Kabel: YA" if bay["kabel"] else "Kabel: TIADA"
-            durasi_txt = f"Masa: {bay['durasi_min']}m"
-            if status == "Tempoh Penimbal":
-                durasi_txt += f"/{grace_limit_min}m"
-            draw.rectangle([x1 + 8, bottom_y - 32, x2 - 8, bottom_y - 6], fill=(15, 23, 42))
-            draw.text(
-                (x1 + 16, bottom_y - 26),
-                f"{kabel_txt} | {durasi_txt}",
-                fill=(248, 250, 252),
-                font=font_sm,
+            # Siluet badan kenderaan
+            car_color = "#60a5fa" if bay["jenis"] == "EV" else "#94a3b8"
+            car_body = patches.FancyBboxPatch(
+                (x0 + 0.62, y0 + 1.35), bay_w - 1.24, 3.25,
+                boxstyle="round,pad=0.05,rounding_size=0.22",
+                facecolor=car_color, edgecolor="#f8fafc", linewidth=1.2,
             )
+            ax.add_patch(car_body)
+            # Cermin depan & belakang
+            ax.add_patch(patches.Rectangle((x0 + 0.82, y0 + 3.55), bay_w - 1.64, 0.62, facecolor="#1e293b", edgecolor="none"))
+            ax.add_patch(patches.Rectangle((x0 + 0.86, y0 + 1.85), bay_w - 1.72, 0.48, facecolor="#1e293b", edgecolor="none"))
 
-            # Cop amaran jika melanggar peraturan
-            if status == "Pelanggaran":
-                draw.rectangle([x1 + 16, top_y + 170, x2 - 16, top_y + 210], fill=(220, 38, 38))
-                reason_short = "ICE-ING!" if bay["kenderaan"] == "ICE" else "BAY HOGGING!"
-                text_x = x1 + 68 if bay["kenderaan"] == "ICE" else x1 + 48
-                draw.text((text_x, top_y + 181), reason_short, fill=(255, 255, 255), font=font_lg)
+            # Garisan kabel pengecas (bersambung vs di stesen)
+            if bay["kabel"] == "Bersambung":
+                ax.plot([x0 + 2.92, x0 + 2.92, x0 + 2.55], [y0 + h - 0.95, y0 + 4.45, y0 + 4.45], color="#38bdf8", linewidth=2.8)
+                ax.add_patch(patches.Circle((x0 + 2.55, y0 + 4.45), 0.11, facecolor="#22d3ee", edgecolor="#ffffff", linewidth=0.8))
+            else:
+                # Kepala pengecas masih tersangkut pada stesen (charging_gun)
+                ax.add_patch(patches.Circle((x0 + 2.92, y0 + h - 1.05), 0.09, facecolor="#fbbf24", edgecolor="#0f172a", linewidth=0.7))
+
+            # Kotak kecil nombor plat pada bampar belakang
+            plate_disp = bay["no_plat"] if bay["no_plat"] not in ["-", ""] else "TIDAK JELAS"
+            plate_bg = patches.Rectangle((x0 + 0.85, y0 + 1.38), bay_w - 1.7, 0.34, facecolor="#020617", edgecolor="#facc15", linewidth=1.1)
+            ax.add_patch(plate_bg)
+            ax.text(x0 + bay_w / 2, y0 + 1.55, plate_disp, color="#ffffff", fontsize=6.8, ha="center", va="center", fontweight="bold", family="monospace")
+
+            # Sepanduk pelanggaran atas kereta
+            if bay["status"] == "Pelanggaran":
+                alert_lbl = "ICE-ING!" if bay["jenis"] == "ICE" else "BAY HOGGING!"
+                ax.add_patch(patches.Rectangle((x0 + 0.35, y0 + 2.72), bay_w - 0.7, 0.62, facecolor="#dc2626", edgecolor="#ffffff", linewidth=1.1))
+                ax.text(x0 + bay_w / 2, y0 + 3.03, alert_lbl, color="#ffffff", fontsize=8.8, ha="center", va="center", fontweight="bold")
+
+            # Maklumat kaki ROI (Kabel, Masa, Plat)
+            kabel_ringkas = "YA (Disahkan)" if bay["kabel"] == "Bersambung" else "TIADA"
+            masa_teks = f"{bay['durasi']}m/{grace_limit}m" if bay["status"] == "Tempoh Penimbal" else f"{bay['durasi']}m"
+            ax.text(x0 + bay_w / 2, y0 + 0.66, f"Kabel: {kabel_ringkas}", color="#e2e8f0", fontsize=7.0, ha="center", va="center")
+            ax.text(x0 + bay_w / 2, y0 + 0.28, f"Plat: {plate_disp} | Masa: {masa_teks}", color="#cbd5e1", fontsize=6.8, ha="center", va="center")
+
+    # Laluan kenderaan utama di bahagian bawah
+    ax.add_patch(patches.Rectangle((0.35, 0.22), 15.3, 0.72, facecolor="#1e293b", edgecolor="none"))
+    for dash_x in range(1, 15, 2):
+        ax.add_patch(patches.Rectangle((dash_x, 0.62), 1.0, 0.1, facecolor="#94a3b8"))
+    ax.text(0.65, 0.4, "LALUAN KENDERAAN UTAMA — ARAH KELUAR ->", color="#94a3b8", fontsize=7.2, va="center")
 
     buf = io.BytesIO()
-    img.save(buf, format="PNG")
+    plt.tight_layout(pad=0.15)
+    fig.savefig(buf, format="png", facecolor=fig.get_facecolor())
+    plt.close(fig)
+    buf.seek(0)
+    return buf.getvalue()
+
+
+def render_plate_crop(plate_text: str, is_blur: bool = False) -> bytes:
+    fig, ax = plt.subplots(figsize=(4.2, 1.35), dpi=130)
+    fig.patch.set_facecolor("#0f172a")
+    ax.set_facecolor("#0f172a")
+    ax.set_xlim(0, 10)
+    ax.set_ylim(0, 3.2)
+    ax.axis("off")
+
+    # Bingkai plat gaya Malaysia (latar hitam, teks putih)
+    plate_box = patches.FancyBboxPatch(
+        (0.6, 0.85), 8.8, 1.85,
+        boxstyle="round,pad=0.05,rounding_size=0.15",
+        facecolor="#111827" if not is_blur else "#334155",
+        edgecolor="#f8fafc" if not is_blur else "#fbbf24",
+        linewidth=2.0,
+    )
+    ax.add_patch(plate_box)
+
+    if is_blur:
+        disp = plate_text if plate_text else "TIDAK JELAS"
+        ax.text(5.0, 1.78, disp, color="#cbd5e1", alpha=0.55, fontsize=22, ha="center", va="center", fontweight="bold", family="monospace")
+        ax.text(5.0, 0.35, "Potongan Plat | Keyakinan OCR: 42% (Perlu Semakan Manual)", color="#fbbf24", fontsize=7.6, ha="center", va="center", fontweight="bold")
+    else:
+        ax.text(5.0, 1.78, plate_text, color="#ffffff", fontsize=24, ha="center", va="center", fontweight="bold", family="monospace")
+        ax.text(5.0, 0.35, "Potongan Plat | Keyakinan OCR: 96% (Automatik — EasyOCR)", color="#4ade80", fontsize=7.6, ha="center", va="center", fontweight="bold")
+
+    buf = io.BytesIO()
+    plt.tight_layout(pad=0.1)
+    fig.savefig(buf, format="png", facecolor=fig.get_facecolor())
+    plt.close(fig)
+    buf.seek(0)
     return buf.getvalue()
 
 
 # ==============================================================================
-# INISIALISASI KEADAAN SESI (SIMULASI PANGKALAN DATA POSTGRESQL)
+# INISIALISASI STATE SESI
 # ==============================================================================
 def init_state():
     if "logged_in" not in st.session_state:
         st.session_state.logged_in = False
         st.session_state.current_user = None
-
-    if "grace_limit_min" not in st.session_state:
-        st.session_state.grace_limit_min = 5
+        st.session_state.confirm_logout = False
+        st.session_state.selected_cam = "CAM-01"
+        st.session_state.grace_limit = 5
+        st.session_state.track_counter = 106
+        st.session_state.violation_counter = 4
+        st.session_state.active_alert = None
 
     if "bays" not in st.session_state:
         st.session_state.bays = {
             "EV-01": {
                 "zon": "Zon A - Aras B1",
+                "track_id": "#101",
+                "jenis": "EV",
+                "kabel": "Bersambung",
+                "no_plat": "VKA 4821",
+                "durasi": 24,
                 "status": "Patuh",
-                "kenderaan": "EV",
-                "kabel": True,
-                "track_id": 101,
-                "keyakinan": 0.96,
-                "durasi_min": 24,
-                "kesalahan": None,
             },
             "EV-02": {
                 "zon": "Zon A - Aras B1",
+                "track_id": "-",
+                "jenis": "-",
+                "kabel": "-",
+                "no_plat": "-",
+                "durasi": 0,
                 "status": "Tersedia",
-                "kenderaan": None,
-                "kabel": False,
-                "track_id": None,
-                "keyakinan": 0.0,
-                "durasi_min": 0,
-                "kesalahan": None,
             },
             "EV-03": {
                 "zon": "Zon A - Aras B1",
+                "track_id": "#104",
+                "jenis": "EV",
+                "kabel": "Tiada",
+                "no_plat": "BQT 7729",
+                "durasi": 3,
                 "status": "Tempoh Penimbal",
-                "kenderaan": "EV",
-                "kabel": False,
-                "track_id": 104,
-                "keyakinan": 0.93,
-                "durasi_min": 3,
-                "kesalahan": None,
             },
             "EV-04": {
                 "zon": "Zon A - Aras B1",
+                "track_id": "-",
+                "jenis": "-",
+                "kabel": "-",
+                "no_plat": "-",
+                "durasi": 0,
                 "status": "Tersedia",
-                "kenderaan": None,
-                "kabel": False,
-                "track_id": None,
-                "keyakinan": 0.0,
-                "durasi_min": 0,
-                "kesalahan": None,
             },
         }
 
-    if "next_track_id" not in st.session_state:
-        st.session_state.next_track_id = 105
-
-    if "violation_logs" not in st.session_state:
-        sample_bays_ice = {
-            **st.session_state.bays,
-            "EV-02": {
-                "zon": "Zon A - Aras B1",
-                "status": "Pelanggaran",
-                "kenderaan": "ICE",
-                "kabel": False,
-                "track_id": 92,
-                "keyakinan": 0.94,
-                "durasi_min": 2,
-                "kesalahan": "Pencerobohan ICE",
-            },
-        }
-        sample_bays_hog = {
-            **st.session_state.bays,
-            "EV-04": {
-                "zon": "Zon A - Aras B1",
-                "status": "Pelanggaran",
-                "kenderaan": "EV",
-                "kabel": False,
-                "track_id": 97,
-                "keyakinan": 0.95,
-                "durasi_min": 11,
-                "kesalahan": "Bay Hogging",
-            },
-        }
-        now = datetime.now()
-        st.session_state.violation_logs = [
+    if "logs" not in st.session_state:
+        # Jana gambar bukti awal untuk 3 rekod sejarah demo
+        sample_img_1 = render_cctv_frame(st.session_state.bays, "CAM-01", 5, "2026-12-26 10:15:08")
+        st.session_state.logs = [
             {
                 "id_pelanggaran": "PLG-2026-001",
+                "cap_masa": "2026-12-26 10:15:08",
                 "kod_petak": "EV-02",
-                "zon": "Zon A - Aras B1",
-                "track_id": 92,
+                "kamera": "CAM-01 (Kamera IP Khusus)",
                 "jenis_kesalahan": "Pencerobohan ICE",
-                "cap_masa": (now - timedelta(hours=3, minutes=15)).strftime("%Y-%m-%d %H:%M:%S"),
+                "nombor_plat": "WXY 3108",
+                "status_semakan_ocr": "Automatik",
                 "status_tindakan": "Selesai",
-                "imej_bytes": render_cctv_frame(sample_bays_ice, 5, highlight_bay="EV-02"),
+                "disemak_oleh": "Ahmad Faiz (Pengawal Keselamatan)",
+                "imej_bukti": sample_img_1,
+                "imej_plat": render_plate_crop("WXY 3108", is_blur=False),
             },
             {
                 "id_pelanggaran": "PLG-2026-002",
+                "cap_masa": "2026-12-26 11:42:33",
                 "kod_petak": "EV-04",
-                "zon": "Zon A - Aras B1",
-                "track_id": 97,
+                "kamera": "CAM-01 (Kamera IP Khusus)",
                 "jenis_kesalahan": "Bay Hogging",
-                "cap_masa": (now - timedelta(hours=1, minutes=20)).strftime("%Y-%m-%d %H:%M:%S"),
+                "nombor_plat": "VJG 8842",
+                "status_semakan_ocr": "Automatik",
                 "status_tindakan": "Dalam Tindakan",
-                "imej_bytes": render_cctv_frame(sample_bays_hog, 5, highlight_bay="EV-04"),
+                "disemak_oleh": "Maira Fareeha (Pentadbir Fasiliti)",
+                "imej_bukti": sample_img_1,
+                "imej_plat": render_plate_crop("VJG 8842", is_blur=False),
+            },
+            {
+                "id_pelanggaran": "PLG-2026-003",
+                "cap_masa": "2026-12-26 14:20:17",
+                "kod_petak": "EV-03",
+                "kamera": "CAM-02 (CCTV Sedia Ada)",
+                "jenis_kesalahan": "Pencerobohan ICE",
+                "nombor_plat": "P?Q 91?",
+                "status_semakan_ocr": "Perlu Semakan Manual",
+                "status_tindakan": "Baharu",
+                "disemak_oleh": "-",
+                "imej_bukti": sample_img_1,
+                "imej_plat": render_plate_crop("PKQ 914", is_blur=True),
             },
         ]
 
-    if "latest_alert" not in st.session_state:
-        st.session_state.latest_alert = None
 
-
-def log_violation_automatically(bay_code: str, violation_type: str, track_id: int):
-    """UC4: Menangkap tangkap layar bingkai semasa dan merekodkan ke jadual log secara automatik."""
-    new_num = len(st.session_state.violation_logs) + 1
-    log_id = f"PLG-2026-{new_num:03d}"
-    img_bytes = render_cctv_frame(
-        st.session_state.bays,
-        st.session_state.grace_limit_min,
-        highlight_bay=bay_code,
-    )
-    record = {
-        "id_pelanggaran": log_id,
-        "kod_petak": bay_code,
-        "zon": st.session_state.bays[bay_code]["zon"],
-        "track_id": track_id,
-        "jenis_kesalahan": violation_type,
-        "cap_masa": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-        "status_tindakan": "Baharu",
-        "imej_bytes": img_bytes,
-    }
-    st.session_state.violation_logs.insert(0, record)
-    st.session_state.latest_alert = (
-        f"AMARAN PELANGGARAN [{log_id}]: {violation_type} dikesan di petak {bay_code} "
-        f"(Track ID #{track_id}). Gambar bukti telah dirakam secara automatik."
-    )
-
+init_state()
 
 # ==============================================================================
-# SKRIN 1: LOG MASUK SISTEM (UC1 / KF1)
+# SKRIN 1: LOG MASUK STAF (UC1)
 # ==============================================================================
-def render_login_page():
+if not st.session_state.logged_in:
     st.markdown("<br>", unsafe_allow_html=True)
-    col_l, col_c, col_r = st.columns([1, 1.3, 1])
-
-    with col_c:
+    _, col_mid, _ = st.columns([1.2, 1.6, 1.2])
+    with col_mid:
         st.markdown(
             """
-            <div style="text-align:center; padding: 1.5rem 0 1rem 0;">
+            <div style="text-align:center; margin-bottom: 1rem;">
                 <h1 style="margin-bottom:0.2rem;">⚡ SmartCharge</h1>
-                <p style="color:#64748B; font-size:1rem;">
+                <p style="color:#64748b; font-size:0.95rem;">
                     Sistem Penguatkuasaan & Pengurusan Pintar Petak Pengecasan EV
                 </p>
             </div>
@@ -363,25 +348,20 @@ def render_login_page():
 
         with st.container(border=True):
             st.subheader("Log Masuk Staf")
-            st.caption("Capaian terhad kepada akaun individu yang didaftarkan oleh pihak pengurusan.")
-
+            st.caption("Capaian terhad kepada akaun individu yang didaftarkan secara terkawal oleh pihak pengurusan.")
             with st.form("login_form"):
-                username = st.text_input("ID Pengguna", placeholder="Contoh: admin01 atau pengawal01")
-                password = st.text_input("Kata Laluan", type="password", placeholder="Masukkan kata laluan")
-                submitted = st.form_submit_button("Log Masuk", type="primary", use_container_width=True)
+                username = st.text_input("ID Pengguna", value="admin01")
+                password = st.text_input("Kata Laluan", type="password", value="smartcharge123")
+                submit = st.form_submit_button("Log Masuk", type="primary", use_container_width=True)
 
-                if submitted:
-                    user = REGISTERED_USERS.get(username.strip())
-                    if user and user["status_aktif"] and user["kata_laluan_hash"] == hash_password(password):
-                        st.session_state.logged_in = True
-                        st.session_state.current_user = {
-                            "id": username.strip(),
-                            "nama_penuh": user["nama_penuh"],
-                            "peranan": user["peranan"],
-                        }
-                        st.rerun()
-                    else:
-                        st.error("ID pengguna atau kata laluan tidak sah. Sila cuba lagi.")
+            if submit:
+                user_rec = DEMO_USERS.get(username.strip())
+                if user_rec and user_rec["status_aktif"] and user_rec["kata_laluan_hash"] == hash_password(password):
+                    st.session_state.logged_in = True
+                    st.session_state.current_user = {"id": username.strip(), **user_rec}
+                    st.rerun()
+                else:
+                    st.error("ID pengguna atau kata laluan tidak sah.")
 
         with st.expander("Maklumat Akaun Demo (Untuk Penilaian Penyelia)"):
             st.markdown(
@@ -390,305 +370,343 @@ def render_login_page():
                 - **Pengawal Keselamatan:** ID `pengawal01` | Kata Laluan `guard123`
                 """
             )
-
+    st.stop()
 
 # ==============================================================================
-# SKRIN 2: PEMANTAUAN LANGSUNG PETAK EV (UC2, UC3, UC4 / KF2-KF4)
+# BAR SISI NAVIGASI & PENGESAHAN LOG KELUAR (UC6)
 # ==============================================================================
-def render_live_monitoring():
-    st.title("Pemantauan Langsung Petak EV")
-    st.caption("Integrasi Pengesanan Objek YOLOv8, Penjejakan ByteTrack & Penguatkuasaan Tempoh Penimbal")
+with st.sidebar:
+    st.markdown("## ⚡ SmartCharge")
+    st.caption("Papan Pemuka Penguatkuasaan EV")
+    st.divider()
 
-    # Paparan Amaran Visual Merah (UC3)
-    active_violations = [
-        (code, info) for code, info in st.session_state.bays.items() if info["status"] == "Pelanggaran"
-    ]
-    if st.session_state.latest_alert:
-        st.error(f"🚨 {st.session_state.latest_alert}")
-    elif active_violations:
-        codes = ", ".join([c for c, _ in active_violations])
-        st.error(f"🚨 AMARAN AKTIF: Pelanggaran dikesan di petak {codes}. Sila ambil tindakan segera.")
+    st.markdown(f"**Pengguna:** {st.session_state.current_user['nama_penuh']}")
+    st.markdown(f"**Peranan:** {st.session_state.current_user['peranan']}")
+    st.divider()
 
-    # Kad KPI Ringkasan Masa Nyata
-    statuses = [b["status"] for b in st.session_state.bays.values()]
-    c1, c2, c3, c4, c5 = st.columns(5)
-    c1.metric("Jumlah Petak EV", len(statuses))
-    c2.metric("🟢 Tersedia", statuses.count("Tersedia"))
-    c3.metric("🔵 Patuh (Mengecas)", statuses.count("Patuh"))
-    c4.metric("🟡 Tempoh Penimbal", statuses.count("Tempoh Penimbal"))
-    c5.metric("🔴 Pelanggaran Aktif", statuses.count("Pelanggaran"))
+    menu = st.radio(
+        "Navigasi Utama",
+        ["Pemantauan Langsung", "Urus & Lihat Rekod Sejarah Log"],
+        label_visibility="collapsed",
+    )
 
     st.divider()
 
-    # Susun atur utama: Suapan Video CCTV (kiri) + Panel Kawalan Simulasi (kanan)
-    col_feed, col_ctrl = st.columns([2.2, 1])
+    if not st.session_state.confirm_logout:
+        if st.button("🚪 Log Keluar", use_container_width=True):
+            st.session_state.confirm_logout = True
+            st.rerun()
+    else:
+        st.warning("Sahkan penamatan sesi log keluar?")
+        c_yes, c_no = st.columns(2)
+        if c_yes.button("Sahkan", type="primary", use_container_width=True):
+            st.session_state.logged_in = False
+            st.session_state.current_user = None
+            st.session_state.confirm_logout = False
+            st.rerun()
+        if c_no.button("Batal", use_container_width=True):
+            st.session_state.confirm_logout = False
+            st.rerun()
 
-    with col_feed:
-        st.subheader("Suapan Video CCTV Beranotasi (CAM-01)")
-        frame_bytes = render_cctv_frame(st.session_state.bays, st.session_state.grace_limit_min)
-        st.image(
-            frame_bytes,
-            use_container_width=True,
-            caption="Kotak ROI & Anotasi Masa Nyata YOLOv8 + ByteTrack",
-        )
+# ==============================================================================
+# SKRIN 2: PEMANTAUAN LANGSUNG PETAK EV (UC2, UC3, UC4)
+# ==============================================================================
+if menu == "Pemantauan Langsung":
+    st.title("Pemantauan Langsung Petak EV")
+    st.caption(
+        "Integrasi Pengesanan Objek YOLO (YOLOv7/YOLOv8), Pengesahan Pertindihan Kabel, "
+        "Penjejakan ByteTrack & Pengekstrakan Nombor Plat (OCR)"
+    )
 
-        st.markdown(
-            "**Petunjuk Warna:** 🟢 Tersedia &nbsp;|&nbsp; 🔵 EV Patuh (Kabel Bersambung) "
-            "&nbsp;|&nbsp; 🟡 Tempoh Penimbal (*Grace Period*) &nbsp;|&nbsp; 🔴 Pelanggaran (*ICE-ing / Bay Hogging*)"
-        )
+    # Sepanduk amaran merah masa nyata (UC3)
+    if st.session_state.active_alert:
+        st.error(st.session_state.active_alert, icon="🚨")
 
-    with col_ctrl:
+    # Kiraan Kad KPI
+    bays = st.session_state.bays
+    n_total = len(bays)
+    n_tersedia = sum(1 for b in bays.values() if b["status"] == "Tersedia")
+    n_patuh = sum(1 for b in bays.values() if b["status"] == "Patuh")
+    n_penimbal = sum(1 for b in bays.values() if b["status"] == "Tempoh Penimbal")
+    n_pelanggaran = sum(1 for b in bays.values() if b["status"] == "Pelanggaran")
+
+    k1, k2, k3, k4, k5 = st.columns(5)
+    k1.metric("Jumlah Petak EV", n_total)
+    k2.metric("🟢 Tersedia", n_tersedia)
+    k3.metric("🔵 Patuh (Mengecas)", n_patuh)
+    k4.metric("🟡 Tempoh Penimbal", n_penimbal)
+    k5.metric("🔴 Pelanggaran Aktif", n_pelanggaran)
+
+    st.markdown("---")
+
+    col_cam, col_sim = st.columns([2.2, 1.0], gap="large")
+
+    with col_sim:
         st.subheader("Panel Simulasi Pengesanan (Demo)")
-        st.caption("Uji aliran pengesanan AI, tempoh penimbal & tangkap layar bukti automatik secara langsung.")
+        st.caption("Uji aliran pengesanan AI, kamera dwi-tahap, tempoh penimbal, dan pengekstrakan OCR.")
 
-        selected_bay = st.selectbox("Pilih Petak EV", list(st.session_state.bays.keys()))
-        st.session_state.grace_limit_min = st.slider(
-            "Had Tempoh Penimbal (Minit)", min_value=5, max_value=10, value=st.session_state.grace_limit_min
+        cam_choice = st.selectbox(
+            "Sumber Kamera (Pendekatan Dwi-Tahap)",
+            options=list(CAMERA_OPTIONS.keys()),
+            format_func=lambda k: f"{k} — {CAMERA_OPTIONS[k]['jenis']}",
+            index=0 if st.session_state.selected_cam == "CAM-01" else 1,
         )
+        st.session_state.selected_cam = cam_choice
+
+        selected_bay = st.selectbox("Pilih Petak EV", ["EV-01", "EV-02", "EV-03", "EV-04"], index=1)
+        st.session_state.grace_limit = st.slider("Had Tempoh Penimbal (Minit)", 5, 10, st.session_state.grace_limit)
+        sim_plate = st.text_input("No. Plat Kenderaan Simulasi", value="VMA 2048").upper().strip()
 
         st.markdown("**Cetuskan Senario pada Petak Dipilih:**")
 
-        if st.button("🔴 Simulasi Pencerobohan ICE (ICE-ing)", use_container_width=True):
-            tid = st.session_state.next_track_id
-            st.session_state.next_track_id += 1
-            st.session_state.bays[selected_bay].update(
-                {
-                    "status": "Pelanggaran",
-                    "kenderaan": "ICE",
-                    "kabel": False,
-                    "track_id": tid,
-                    "keyakinan": 0.95,
-                    "durasi_min": 1,
-                    "kesalahan": "Pencerobohan ICE",
-                }
+        def trigger_violation(bay_id: str, jenis_kenderaan: str, jenis_kesalahan: str, durasi: int, blur_ocr: bool = False):
+            now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            cam_info = CAMERA_OPTIONS[st.session_state.selected_cam]
+            tid = bays[bay_id]["track_id"]
+            if tid == "-":
+                tid = f"#{st.session_state.track_counter}"
+                st.session_state.track_counter += 1
+
+            plat_rekod = f"{sim_plate[:1]}?{sim_plate[-2:]}?" if blur_ocr else (sim_plate or "VMA 2048")
+            status_ocr = "Perlu Semakan Manual" if blur_ocr else "Automatik"
+
+            bays[bay_id].update({
+                "zon": cam_info["zon"],
+                "track_id": tid,
+                "jenis": jenis_kenderaan,
+                "kabel": "Tiada",
+                "no_plat": plat_rekod,
+                "durasi": durasi,
+                "status": "Pelanggaran",
+            })
+
+            frame_bytes = render_cctv_frame(bays, st.session_state.selected_cam, st.session_state.grace_limit, now_str)
+            plate_bytes = render_plate_crop(sim_plate if not blur_ocr else plat_rekod, is_blur=blur_ocr)
+
+            plg_id = f"PLG-2026-{st.session_state.violation_counter:03d}"
+            st.session_state.violation_counter += 1
+
+            st.session_state.logs.insert(0, {
+                "id_pelanggaran": plg_id,
+                "cap_masa": now_str,
+                "kod_petak": bay_id,
+                "kamera": f"{st.session_state.selected_cam} ({cam_info['jenis']})",
+                "jenis_kesalahan": jenis_kesalahan,
+                "nombor_plat": plat_rekod,
+                "status_semakan_ocr": status_ocr,
+                "status_tindakan": "Baharu",
+                "disemak_oleh": "-",
+                "imej_bukti": frame_bytes,
+                "imej_plat": plate_bytes,
+            })
+
+            st.session_state.active_alert = (
+                f"AMARAN PELANGGARAN [{plg_id}]: {jenis_kesalahan} dikesan di petak {bay_id} "
+                f"(Track ID {tid} | No. Plat OCR: {plat_rekod} — {status_ocr}). "
+                f"Gambar bukti penuh & potongan plat telah dirakam secara automatik."
             )
-            log_violation_automatically(selected_bay, "Pencerobohan ICE", tid)
             st.rerun()
 
-        if st.button("🟡 Simulasi EV Masuk (Tiada Kabel - Grace Period)", use_container_width=True):
-            tid = st.session_state.next_track_id
-            st.session_state.next_track_id += 1
-            st.session_state.bays[selected_bay].update(
-                {
-                    "status": "Tempoh Penimbal",
-                    "kenderaan": "EV",
-                    "kabel": False,
-                    "track_id": tid,
-                    "keyakinan": 0.94,
-                    "durasi_min": 2,
-                    "kesalahan": None,
-                }
-            )
-            st.session_state.latest_alert = None
+        if st.button("🔴 Simulasi Pencerobohan ICE (OCR Automatik)", use_container_width=True):
+            trigger_violation(selected_bay, "ICE", "Pencerobohan ICE", durasi=1, blur_ocr=False)
+
+        if st.button("🟠 Simulasi ICE-ing (Plat Kabur — Semakan Manual)", use_container_width=True):
+            trigger_violation(selected_bay, "ICE", "Pencerobohan ICE", durasi=1, blur_ocr=True)
+
+        if st.button("🟡 Simulasi EV Masuk (Tiada Kabel — Grace Period)", use_container_width=True):
+            tid = f"#{st.session_state.track_counter}"
+            st.session_state.track_counter += 1
+            bays[selected_bay].update({
+                "zon": CAMERA_OPTIONS[st.session_state.selected_cam]["zon"],
+                "track_id": tid,
+                "jenis": "EV",
+                "kabel": "Tiada",
+                "no_plat": sim_plate or "EVK 5510",
+                "durasi": 2,
+                "status": "Tempoh Penimbal",
+            })
+            st.session_state.active_alert = None
             st.rerun()
 
         if st.button("🚨 Tamatkan Tempoh Penimbal (Cetus Bay Hogging)", use_container_width=True):
-            bay = st.session_state.bays[selected_bay]
-            tid = bay["track_id"] or st.session_state.next_track_id
-            if bay["track_id"] is None:
-                st.session_state.next_track_id += 1
-            st.session_state.bays[selected_bay].update(
-                {
-                    "status": "Pelanggaran",
-                    "kenderaan": "EV",
-                    "kabel": False,
-                    "track_id": tid,
-                    "keyakinan": 0.96,
-                    "durasi_min": st.session_state.grace_limit_min + 1,
-                    "kesalahan": "Bay Hogging",
-                }
-            )
-            log_violation_automatically(selected_bay, "Bay Hogging", tid)
-            st.rerun()
+            trigger_violation(selected_bay, "EV", "Bay Hogging", durasi=st.session_state.grace_limit + 1, blur_ocr=False)
 
-        if st.button("🔵 Simulasi EV Patuh (Sambung Kabel)", use_container_width=True):
-            bay = st.session_state.bays[selected_bay]
-            tid = bay["track_id"] or st.session_state.next_track_id
-            if bay["track_id"] is None:
-                st.session_state.next_track_id += 1
-            st.session_state.bays[selected_bay].update(
-                {
-                    "status": "Patuh",
-                    "kenderaan": "EV",
-                    "kabel": True,
-                    "track_id": tid,
-                    "keyakinan": 0.97,
-                    "durasi_min": 10,
-                    "kesalahan": None,
-                }
-            )
-            st.session_state.latest_alert = None
+        if st.button("🔵 Simulasi EV Patuh (Sahkan Pertindihan Kabel)", use_container_width=True):
+            tid = bays[selected_bay]["track_id"]
+            if tid == "-":
+                tid = f"#{st.session_state.track_counter}"
+                st.session_state.track_counter += 1
+            bays[selected_bay].update({
+                "zon": CAMERA_OPTIONS[st.session_state.selected_cam]["zon"],
+                "track_id": tid,
+                "jenis": "EV",
+                "kabel": "Bersambung",
+                "no_plat": sim_plate or "EVK 5510",
+                "durasi": 12,
+                "status": "Patuh",
+            })
+            st.session_state.active_alert = None
             st.rerun()
 
         if st.button("🟢 Kosongkan Petak (Kenderaan Keluar)", use_container_width=True):
-            st.session_state.bays[selected_bay].update(
-                {
-                    "status": "Tersedia",
-                    "kenderaan": None,
-                    "kabel": False,
-                    "track_id": None,
-                    "keyakinan": 0.0,
-                    "durasi_min": 0,
-                    "kesalahan": None,
-                }
-            )
-            st.session_state.latest_alert = None
+            bays[selected_bay].update({
+                "track_id": "-",
+                "jenis": "-",
+                "kabel": "-",
+                "no_plat": "-",
+                "durasi": 0,
+                "status": "Tersedia",
+            })
+            if not any(b["status"] == "Pelanggaran" for b in bays.values()):
+                st.session_state.active_alert = None
             st.rerun()
 
-    # Jadual Status Langsung Petak
-    st.subheader("Jadual Status Semasa Petak EV")
-    rows = []
-    for code, b in st.session_state.bays.items():
-        rows.append(
-            {
-                "Kod Petak": code,
-                "Zon Lokasi": b["zon"],
-                "Track ID": f"#{b['track_id']}" if b["track_id"] else "-",
-                "Jenis Kenderaan": b["kenderaan"] or "-",
-                "Sambungan Kabel": "Bersambung" if b["kabel"] else ("Tiada" if b["kenderaan"] else "-"),
-                "Durasi (Minit)": b["durasi_min"],
-                "Status Pematuhan": b["status"],
-            }
+    with col_cam:
+        cam_meta = CAMERA_OPTIONS[st.session_state.selected_cam]
+        st.subheader(f"Suapan Video Beranotasi ({st.session_state.selected_cam} — {cam_meta['jenis']})")
+        now_display = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        live_frame = render_cctv_frame(bays, st.session_state.selected_cam, st.session_state.grace_limit, now_display)
+        st.image(
+            live_frame,
+            caption="Kotak ROI & Anotasi Masa Nyata YOLO (YOLOv7/YOLOv8) + ByteTrack + OCR",
+            use_container_width=True,
         )
-    st.dataframe(pd.DataFrame(rows), use_container_width=True, hide_index=True)
+        st.markdown(
+            "**Petunjuk Warna:** 🟢 Tersedia &nbsp;|&nbsp; 🔵 EV Patuh (Kabel Bersambung Disahkan) &nbsp;|&nbsp; "
+            "🟡 Tempoh Penimbal (*Grace Period*) &nbsp;|&nbsp; 🔴 Pelanggaran (*ICE-ing / Bay Hogging*)"
+        )
 
+    st.markdown("### Jadual Status Semasa Petak EV")
+    df_status = pd.DataFrame([
+        {
+            "Kod Petak": k,
+            "Zon Lokasi": v["zon"],
+            "Track ID": v["track_id"],
+            "Jenis Kenderaan": v["jenis"],
+            "Sambungan Kabel": v["kabel"],
+            "No. Plat (OCR)": v["no_plat"],
+            "Durasi (Minit)": v["durasi"],
+            "Status Pematuhan": v["status"],
+        }
+        for k, v in bays.items()
+    ])
+    st.dataframe(df_status, use_container_width=True, hide_index=True)
 
 # ==============================================================================
-# SKRIN 3: REKOD SEJARAH LOG & BUKTI BERGAMBAR (UC5 / KF5)
+# SKRIN 3: URUS & LIHAT REKOD SEJARAH LOG & ANALITIK (UC5)
 # ==============================================================================
-def render_history_logs():
-    st.title("Rekod Sejarah Log & Bukti Kesalahan")
-    st.caption("Senarai pelanggaran yang direkodkan secara automatik ke dalam pangkalan data PostgreSQL")
+else:
+    st.title("Urus dan Lihat Rekod Sejarah Log")
+    st.caption(
+        "Carian mengikut nombor plat, semakan bukti bergambar dan potongan plat, "
+        "suntingan manual OCR (human-in-the-loop), serta muat turun laporan."
+    )
 
-    logs = st.session_state.violation_logs
-    if not logs:
-        st.info("Tiada Rekod Kesalahan.")
-        return
+    logs = st.session_state.logs
 
-    # Bar Carian & Penapisan (KF5.2)
-    f1, f2, f3 = st.columns([1.2, 1, 1])
-    search_q = f1.text_input("Cari ID Pelanggaran atau Kod Petak", placeholder="Contoh: EV-02 atau PLG-2026")
-    filter_type = f2.selectbox("Tapis Jenis Kesalahan", ["Semua", "Pencerobohan ICE", "Bay Hogging"])
-    filter_status = f3.selectbox("Tapis Status Tindakan", ["Semua", "Baharu", "Dalam Tindakan", "Selesai"])
+    # Bar Carian & Penapis
+    f1, f2, f3, f4 = st.columns([1.6, 1.1, 1.1, 1.2])
+    carian = f1.text_input("Cari No. Plat / ID Pelanggaran / Petak", placeholder="Contoh: VMA 2048 atau EV-02").strip().upper()
+    tapis_jenis = f2.selectbox("Kategori Kesalahan", ["Semua", "Pencerobohan ICE", "Bay Hogging"])
+    tapis_ocr = f3.selectbox("Status Semakan OCR", ["Semua", "Automatik", "Perlu Semakan Manual", "Disunting Manual"])
+    tapis_tindakan = f4.selectbox("Status Tindakan", ["Semua", "Baharu", "Dalam Tindakan", "Selesai"])
 
-    filtered = []
+    filtered_logs = []
     for item in logs:
-        if search_q and (
-            search_q.lower() not in item["id_pelanggaran"].lower()
-            and search_q.lower() not in item["kod_petak"].lower()
+        if carian and (
+            carian not in item["nombor_plat"].upper()
+            and carian not in item["id_pelanggaran"].upper()
+            and carian not in item["kod_petak"].upper()
         ):
             continue
-        if filter_type != "Semua" and item["jenis_kesalahan"] != filter_type:
+        if tapis_jenis != "Semua" and item["jenis_kesalahan"] != tapis_jenis:
             continue
-        if filter_status != "Semua" and item["status_tindakan"] != filter_status:
+        if tapis_ocr != "Semua" and item["status_semakan_ocr"] != tapis_ocr:
             continue
-        filtered.append(item)
+        if tapis_tindakan != "Semua" and item["status_tindakan"] != tapis_tindakan:
+            continue
+        filtered_logs.append(item)
 
-    if not filtered:
-        st.warning("Tiada rekod pelanggaran yang sepadan dengan kriteria carian.")
-        return
-
-    # Jadual Rekod & Muat Turun CSV
-    df_display = pd.DataFrame(
-        [
-            {
-                "ID Pelanggaran": x["id_pelanggaran"],
-                "Kod Petak": x["kod_petak"],
-                "Zon": x["zon"],
-                "Track ID": f"#{x['track_id']}",
-                "Jenis Kesalahan": x["jenis_kesalahan"],
-                "Cap Masa": x["cap_masa"],
-                "Status Tindakan": x["status_tindakan"],
-            }
-            for x in filtered
-        ]
-    )
-
-    st.dataframe(df_display, use_container_width=True, hide_index=True)
-
-    csv_data = df_display.to_csv(index=False).encode("utf-8")
-    st.download_button(
-        label="⬇️ Muat Turun Laporan Log (CSV)",
-        data=csv_data,
-        file_name=f"smartcharge_log_pelanggaran_{datetime.now().strftime('%Y%m%d')}.csv",
-        mime="text/csv",
-    )
-
-    st.divider()
-
-    # Paparan Bukti Bergambar & Kemas Kini Tindakan
-    col_img, col_chart = st.columns([1.5, 1])
-
-    with col_img:
-        st.subheader("Semakan Gambar Bukti Kejadian")
-        selected_id = st.selectbox(
-            "Pilih ID Pelanggaran untuk paparan bukti:",
-            [x["id_pelanggaran"] for x in filtered],
-        )
-        selected_rec = next(x for x in logs if x["id_pelanggaran"] == selected_id)
-
-        st.image(
-            selected_rec["imej_bytes"],
-            use_container_width=True,
-            caption=f"{selected_rec['id_pelanggaran']} | {selected_rec['jenis_kesalahan']} | {selected_rec['cap_masa']}",
-        )
-
-        col_s1, col_s2 = st.columns([1.5, 1])
-        new_status = col_s1.selectbox(
-            "Kemas Kini Status Tindakan",
-            ["Baharu", "Dalam Tindakan", "Selesai"],
-            index=["Baharu", "Dalam Tindakan", "Selesai"].index(selected_rec["status_tindakan"]),
-        )
-        if col_s2.button("Simpan Status", use_container_width=True):
-            selected_rec["status_tindakan"] = new_status
-            st.success(f"Status {selected_id} dikemas kini kepada '{new_status}'.")
-            st.rerun()
-
-    with col_chart:
-        st.subheader("Statistik Ringkas Pelanggaran")
-        counts = pd.Series([x["jenis_kesalahan"] for x in logs]).value_counts()
-        st.bar_chart(counts)
-        st.metric("Jumlah Keseluruhan Insiden Direkodkan", len(logs))
-
-
-# ==============================================================================
-# NAVIGASI UTAMA & LOG KELUAR (UC6 / KF6)
-# ==============================================================================
-def main():
-    init_state()
-
-    if not st.session_state.logged_in:
-        render_login_page()
-        return
-
-    with st.sidebar:
-        st.markdown("## ⚡ SmartCharge")
-        st.caption("Papan Pemuka Penguatkuasaan EV")
-        st.divider()
-
-        user = st.session_state.current_user
-        st.markdown(f"**Pengguna:** {user['nama_penuh']}")
-        st.markdown(f"**Peranan:** {user['peranan']}")
-        st.divider()
-
-        page = st.radio(
-            "Menu Navigasi",
-            ["Pemantauan Langsung", "Rekod Sejarah Log"],
-            label_visibility="collapsed",
-        )
-
-        st.divider()
-        if st.button("🚪 Log Keluar", use_container_width=True):
-            st.session_state.logged_in = False
-            st.session_state.current_user = None
-            st.session_state.latest_alert = None
-            st.rerun()
-
-    if page == "Pemantauan Langsung":
-        render_live_monitoring()
+    if not filtered_logs:
+        st.info("Tiada Rekod Kesalahan yang sepadan dengan kriteria carian.")
     else:
-        render_history_logs()
+        df_logs = pd.DataFrame([
+            {
+                "ID Pelanggaran": r["id_pelanggaran"],
+                "Cap Masa": r["cap_masa"],
+                "Kod Petak": r["kod_petak"],
+                "Sumber Kamera": r["kamera"],
+                "Jenis Kesalahan": r["jenis_kesalahan"],
+                "No. Plat (OCR)": r["nombor_plat"],
+                "Status Semakan OCR": r["status_semakan_ocr"],
+                "Status Tindakan": r["status_tindakan"],
+                "Disemak Oleh": r["disemak_oleh"],
+            }
+            for r in filtered_logs
+        ])
 
+        st.dataframe(df_logs, use_container_width=True, hide_index=True)
 
-if __name__ == "__main__":
-    main()
+        csv_bytes = df_logs.to_csv(index=False).encode("utf-8")
+        st.download_button(
+            label="📥 Muat Turun Laporan Rekod Pelanggaran (CSV)",
+            data=csv_bytes,
+            file_name="smartcharge_rekod_pelanggaran.csv",
+            mime="text/csv",
+        )
+
+        st.markdown("---")
+        col_ev, col_stat = st.columns([1.65, 1.0], gap="large")
+
+        with col_ev:
+            st.subheader("Semakan Gambar Bukti & Suntingan Manual OCR")
+            selected_id = st.selectbox(
+                "Pilih ID Pelanggaran untuk paparan bukti:",
+                options=[r["id_pelanggaran"] for r in filtered_logs],
+            )
+            rec = next(r for r in logs if r["id_pelanggaran"] == selected_id)
+
+            st.image(
+                rec["imej_bukti"],
+                caption=f"{rec['id_pelanggaran']} | {rec['jenis_kesalahan']} | {rec['cap_masa']} | {rec['kamera']}",
+                use_container_width=True,
+            )
+
+            p_col1, p_col2 = st.columns([1.15, 1.25], gap="medium")
+            with p_col1:
+                st.markdown("**Imej Potongan Nombor Plat**")
+                st.image(rec["imej_plat"], use_container_width=True)
+                st.caption(f"Status OCR semasa: **{rec['status_semakan_ocr']}**")
+
+            with p_col2:
+                st.markdown("**Suntingan Manual OCR & Status Tindakan**")
+                with st.form(f"edit_form_{selected_id}"):
+                    new_plate = st.text_input("Nombor Plat Kenderaan", value=rec["nombor_plat"]).upper().strip()
+                    status_opts = ["Baharu", "Dalam Tindakan", "Selesai"]
+                    new_status = st.selectbox(
+                        "Kemas Kini Status Tindakan",
+                        options=status_opts,
+                        index=status_opts.index(rec["status_tindakan"]),
+                    )
+                    save_btn = st.form_submit_button("Simpan Kemas Kini", type="primary", use_container_width=True)
+
+                if save_btn:
+                    if new_plate != rec["nombor_plat"] or rec["status_semakan_ocr"] == "Perlu Semakan Manual":
+                        rec["nombor_plat"] = new_plate
+                        rec["status_semakan_ocr"] = "Disunting Manual"
+                        rec["imej_plat"] = render_plate_crop(new_plate, is_blur=False)
+                    rec["status_tindakan"] = new_status
+                    rec["disemak_oleh"] = st.session_state.current_user["nama_penuh"]
+                    st.success(f"Rekod {selected_id} telah dikemas kini (No. Plat: {new_plate}, Status: {new_status}).")
+                    st.rerun()
+
+        with col_stat:
+            st.subheader("Statistik Ringkas Pelanggaran")
+            df_all = pd.DataFrame(logs)
+            counts = df_all["jenis_kesalahan"].value_counts()
+            st.bar_chart(counts)
+
+            s1, s2 = st.columns(2)
+            s1.metric("Jumlah Insiden", len(logs))
+            need_review = sum(1 for r in logs if r["status_semakan_ocr"] == "Perlu Semakan Manual")
+            s2.metric("Perlu Semakan OCR", need_review)
